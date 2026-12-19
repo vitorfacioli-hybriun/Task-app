@@ -21,7 +21,11 @@ async function api(path, options = {}) {
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "Algo deu errado. Tente de novo.");
+  if (!res.ok) {
+    const err = new Error(data.error || "Algo deu errado. Tente de novo.");
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -38,7 +42,144 @@ function isOverdue(task) {
   return task.due_date < todayIso;
 }
 
+
+function AuthScreen({ onAuthenticated }) {
+  const [mode, setMode] = useState("login"); // "login" | "register"
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setSending(true);
+    setError("");
+    try {
+      const payload =
+        mode === "register" ? { name: name.trim(), email: email.trim(), password } : { email: email.trim(), password };
+      const { user } = await api(`/api/auth/${mode}`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      onAuthenticated(user);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function switchMode(next) {
+    setMode(next);
+    setError("");
+  }
+
+  return (
+    <div className="page auth-page">
+      <div className="auth-card">
+        <h1>Minhas Tasks</h1>
+        <p className="subtitle">
+          {mode === "login" ? "Entre para ver suas tasks." : "Crie sua conta para começar."}
+        </p>
+
+        <div className="auth-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "login"}
+            className={mode === "login" ? "auth-tab active" : "auth-tab"}
+            onClick={() => switchMode("login")}
+          >
+            Entrar
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "register"}
+            className={mode === "register" ? "auth-tab active" : "auth-tab"}
+            onClick={() => switchMode("register")}
+          >
+            Criar conta
+          </button>
+        </div>
+
+        {error && (
+          <div className="alert" role="alert">
+            {error}
+            <button onClick={() => setError("")} aria-label="Fechar aviso">×</button>
+          </div>
+        )}
+
+        <form onSubmit={submit}>
+          {mode === "register" && (
+            <label>
+              Nome
+              <input
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Seu nome"
+                autoComplete="name"
+                maxLength={120}
+                required
+              />
+            </label>
+          )}
+          <label>
+            E-mail
+            <input
+              type="email"
+              autoFocus={mode === "login"}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="voce@exemplo.com"
+              autoComplete="email"
+              required
+            />
+          </label>
+          <label>
+            Senha
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={mode === "register" ? "Pelo menos 6 caracteres" : "Sua senha"}
+              autoComplete={mode === "register" ? "new-password" : "current-password"}
+              minLength={mode === "register" ? 6 : undefined}
+              required
+            />
+          </label>
+          <button type="submit" className="btn btn-primary auth-submit" disabled={sending}>
+            {sending ? "Aguarde…" : mode === "login" ? "Entrar" : "Criar conta"}
+          </button>
+        </form>
+
+        <p className="auth-switch">
+          {mode === "login" ? (
+            <>
+              Ainda não tem conta?{" "}
+              <button type="button" className="link-btn" onClick={() => switchMode("register")}>
+                Cadastre-se
+              </button>
+            </>
+          ) : (
+            <>
+              Já tem conta?{" "}
+              <button type="button" className="link-btn" onClick={() => switchMode("login")}>
+                Faça login
+              </button>
+            </>
+          )}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
+  const [user, setUser] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -51,20 +192,44 @@ export default function App() {
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const data = await api("/api/tasks");
       setTasks(data.tasks);
       setError("");
     } catch (err) {
-      setError(err.message);
+      if (err.status === 401) setUser(null);
+      else setError(err.message);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    api("/api/auth/me")
+      .then(({ user }) => setUser(user))
+      .catch(() => setUser(null))
+      .finally(() => setCheckingSession(false));
+  }, []);
+
+  useEffect(() => {
+    if (user) load();
+    else {
+      setTasks([]);
+      setLoading(false);
+    }
+  }, [user, load]);
+
+  async function logout() {
+    try {
+      await api("/api/auth/logout", { method: "POST", body: "{}" });
+    } catch {
+      // Mesmo se a chamada falhar, volta para a tela de login.
+    }
+    setUser(null);
+    setTasks([]);
+    setShowForm(false);
+  }
 
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -165,6 +330,18 @@ export default function App() {
     if (task) moveTask(task, status);
   }
 
+  if (checkingSession) {
+    return (
+      <div className="page">
+        <p className="empty">Carregando…</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen onAuthenticated={setUser} />;
+  }
+
   return (
     <div className="page">
       <header className="header">
@@ -176,9 +353,15 @@ export default function App() {
               : `${counts.todo} a fazer · ${counts.doing} fazendo · ${counts.done} feitas`}
           </p>
         </div>
-        <button className="btn btn-primary" onClick={() => openNew()}>
-          + Nova task
-        </button>
+        <div className="header-actions">
+          <span className="user-name" title={user.email}>Olá, {user.name}</span>
+          <button className="btn" onClick={logout}>
+            Sair
+          </button>
+          <button className="btn btn-primary" onClick={() => openNew()}>
+            + Nova task
+          </button>
+        </div>
       </header>
 
       <div className="toolbar">
